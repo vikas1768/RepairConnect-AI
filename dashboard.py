@@ -70,22 +70,33 @@ def configure():
     st.caption("Synthetic visits only. Groq sends the example text to the configured model.")
     if st.button("Start simulation", type="primary", width="stretch"):
         index = options.index(choice)
+        progress = st.empty()
+        completed = {}
+
+        def show_progress(visit_id, node):
+            steps = completed.setdefault(visit_id, [])
+            steps.append(node.replace("_", " ").title())
+            progress.caption(f"{visit_id} · Completed  " + " → ".join(steps))
+
         try:
             with st.spinner("Running the agent workflow…"):
                 if index:
-                    result, _, plan = run_case(index - 1, mode)
+                    result, _, plan = run_case(index - 1, mode, on_step=show_progress)
                     results = [result]
                 else:
-                    results, plan = run_batch(mode)
+                    results, plan = run_batch(mode, on_step=show_progress)
         except Exception as exc:
             st.error(f"Simulation failed ({type(exc).__name__}). Previous run retained.")
             return
         state.update(result=(results, plan), mode=mode, scenario=index, persist=persist,
+                     trace_enabled=os.getenv("LANGSMITH_TRACING", "").lower() == "true",
+                     published=None,
                      storage="In memory", save_error=False)
         if persist:
             try:
                 from repairconnect.storage import save_run
                 published = save_run(results, plan)
+                state.published = published
                 state.storage = f"PostgreSQL saved · {published} MongoDB logs published"
             except Exception as exc:
                 state.save_error = True
@@ -110,7 +121,8 @@ with st.sidebar:
 if "result" not in state:
     # Keep the initial preview local, including when tracing is configured.
     with tracing_context(enabled=False):
-        state.update(result=run_batch("rules"), scenario=0, mode="rules",
+        state.update(result=run_batch("rules"), scenario=0, mode="rules", trace_enabled=False,
+                     published=None,
                      persist=os.getenv("STORAGE_MODE") == "database",
                      storage="In memory", save_error=False)
 

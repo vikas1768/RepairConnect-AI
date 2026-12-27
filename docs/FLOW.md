@@ -1,3 +1,4 @@
+code docs/FLOW.md
 # Agent flow
 ```mermaid
 flowchart TD

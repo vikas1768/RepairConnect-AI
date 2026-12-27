@@ -17,6 +17,9 @@ COLORS = {"CONFIRMED": TEAL, "CANCELLED": CORAL, "HUMAN_HANDOFF": GOLD,
           "WAITLIST_ASSIGNED": VIOLET, "PENDING": BLUE, "HUMAN_REVIEW": GOLD,
           "BOOKED": CYAN}
 PATHS = {
+    "person": "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-2q0-5 8-5t8 5v2",
+    "book": "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
+    "trace": "M4 4h5v5H4zM15 15h5v5h-5zM6.5 9v6q0 2.5 3 2.5H15M15 4h5v5h-5zM9 6.5h6",
     "wave": "M2 10v4m4-8v12m4-15v18m4-14v10m4-12v14m4-9v4",
     "phone": "M7 3H4a2 2 0 0 0-2 2c1 9 8 16 17 17a2 2 0 0 0 2-2v-4l-5-2-2 2a15 15 0 0 1-6-6l2-2z M14 3q6 1 7 7m-7-3q2 0 3 3",
     "check": "M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9M8 12l3 3 5-6",
@@ -196,12 +199,71 @@ def detail(r):
         st.json(r["schedule"], expanded=1)
 
 
+def architecture(r, mode, trace_enabled, published, save_error):
+    """Show the route recorded for one call, separate from service health."""
+    extracted = "extracted" in r
+    handoff = r["outcome"] == "HUMAN_HANDOFF"
+    asked = bool(r.get("question") and extracted)
+    groq = extracted and mode == "groq"
+    failed = bool(r.get("model_error"))
+    saved = published is not None
+    lookup = ("No match" if r.get("rag_unknown") else "FAQ matched") if asked else "No query"
+    model = ("Model error" if failed else "Used") if groq else "Not used"
+    storage = "Unverified" if save_error else "In memory"
+    source = f"Key {r['key']}" if r["key"] else "No answer"
+
+    def agent(step, name, symbol, tone, role, ran=True):
+        color = tone if ran else "#93a7c2"
+        marker = icon("check", color) if ran else "–"
+        return f"""<div class="agent {'ran' if ran else 'skipped'}" style="--accent:{color}">
+          <div class="agent-top"><i>{icon(symbol, color)}</i><span>{step}</span></div>
+          <b>{name}</b><div class="role">{role}</div>
+          <div class="step-state">{marker} {'Completed' if ran else 'Skipped'}</div></div>"""
+
+    def destination(name, symbol, tone, chosen):
+        color = tone if chosen else "#92a5c0"
+        return f"""<div class="destination {'chosen' if chosen else ''}" style="--accent:{color}">
+          {icon(symbol, color)}<div>{name}<small>{'Selected' if chosen else 'Other route'}</small></div></div>"""
+
+    def service(name, symbol, connection, caption, color):
+        return f"""<div class="service {connection}" style="--accent:{color}">
+          <div>{icon(symbol, color)}{name}</div><small>{caption}</small></div>"""
+
+    return f"""<section class="architecture" aria-label="Agent architecture for {escape(r['visit_id'])}">
+      <div class="arch-header"><strong>Agent Architecture</strong>
+        <span>{icon("activity", CYAN)} LangGraph · {escape(r['visit_id'])}</span></div>
+      <div class="diagram {'bypass' if not extracted else ''}">
+        <div class="origin"><i>{icon('person', CYAN)}</i><b>Customer Input</b>
+          <small>{escape(source)}{' + reply' if r.get('reply') else ''}</small></div>
+        {agent("01", "Calling Agent", "phone", CYAN, "Reads the key and identifies intent.")}
+        {agent("02", "Detail Agent", "file", VIOLET, "Extracts visit details and checks FAQs.", extracted)}
+        {agent("03", "Decision Agent", "branch", TEAL, "Checks slots and routes the visit.")}
+        <div class="fork {'review-route' if handoff else 'schedule-route'}">
+          {destination("Final Schedule", "calendar", TEAL, not handoff)}
+          {destination("Human Handoff", "headset", GOLD, handoff)}
+        </div>
+        {service("LangSmith", "trace", "tracing", "Tracing configured" if trace_enabled else "Tracing off", BLUE)}
+        {service("Groq", "wave", "inference", model, CORAL if failed else VIOLET)}
+        {service("RAG", "book", "retrieval", lookup, GOLD if r.get("rag_unknown") else VIOLET)}
+        {service("PostgreSQL", "db", "postgres", "Schedule saved" if saved else storage, BLUE)}
+        {service("MongoDB", "leaf", "mongo", f"{published} logs published" if saved else storage, TEAL)}
+      </div>
+      <div class="arch-footer"><span>Call outcome</span>{badge(r["outcome"])}
+        <small>Dashed lines show integration paths</small></div>
+    </section>"""
+
+
 def simulator(results, plan):
-    pipeline(results)
-    visit = st.selectbox("Inspect call", [r["visit_id"] for r in results],
+    # Start with a question when available so the retrieval route is visible.
+    focus = next((i for i, row in enumerate(results) if row.get("question")), 0)
+    visit = st.selectbox("Inspect call", [r["visit_id"] for r in results], index=focus,
                          key=f"call_{results[0]['run_id']}",
-                         format_func=lambda v: f"{v} · {plan.visits[v].customer}")
+                         format_func=lambda v: f"{v} · {plan.visits[v].customer}",
+                         label_visibility="collapsed", icon=":material/phone_in_talk:")
     r = next(item for item in results if item["visit_id"] == visit)
+    state = st.session_state
+    st.html(architecture(r, state.mode, state.get("trace_enabled", False),
+                         state.get("published"), state.save_error))
     left, right = st.columns([1.2, 1])
     with left, st.container(border=True):
         st.subheader("Conversation")

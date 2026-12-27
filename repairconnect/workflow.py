@@ -38,16 +38,30 @@ CASES=[
     ("Opt-out","1","Do not call me again","","HUMAN_HANDOFF"),
 ]
 
-def run_case(index, mode="rules", engine="graph"):
+def _invoke(graph, state, on_step):
+    """Optionally forward completed LangGraph nodes on the caller's thread."""
+    if on_step is None:
+        return graph.invoke(state)
+    result = state
+    for kind, event in graph.stream(state, stream_mode=["updates", "values"]):
+        if kind == "values":
+            result = event
+        else:
+            for node in event:
+                on_step(state["visit_id"], node)
+    return result
+
+
+def run_case(index, mode="rules", engine="graph", *, on_step=None):
     """Replay each test independently. All customers and details are fictional."""
     label,key,reply,question,expected=CASES[index]
     schedule=Schedule()
     visit_id="V02" # 11:00; 09:00 is occupied by all three technicians.
     initial=dict(run_id=str(uuid4()),visit_id=visit_id,key=key,reply=reply,question=question)
-    result=(build_graph(schedule,mode).invoke(initial) if engine=="graph" else run_reference(schedule,initial,mode))
+    result=(_invoke(build_graph(schedule,mode),initial,on_step) if engine=="graph" else run_reference(schedule,initial,mode))
     return result,expected,schedule
 
-def run_batch(mode="rules",engine="graph"):
+def run_batch(mode="rules",engine="graph", *, on_step=None):
     schedule=Schedule()
     run_id=str(uuid4())
     graph=build_graph(schedule,mode) if engine=="graph" else None
@@ -59,9 +73,9 @@ def run_batch(mode="rules",engine="graph"):
         # Choose a full slot with a different start slot; first cancellation freed 14:00 only.
         if i==6: reply="Problem: fridge warm; Landmark: school; slot: 14:00"
         state=dict(run_id=run_id,visit_id=visit_id,key=key,reply=reply,question=question)
-        results.append(graph.invoke(state) if graph else run_reference(schedule,state,mode))
+        results.append(_invoke(graph,state,on_step) if graph else run_reference(schedule,state,mode))
     for i in (9,10):
         v=schedule.visits[f"V{i:02}"]
         state=dict(run_id=run_id,visit_id=v.id,key="1",reply=f"Problem: fridge warm; landmark: mock school; slot: {v.slot}",question="")
-        results.append(graph.invoke(state) if graph else run_reference(schedule,state,mode))
+        results.append(_invoke(graph,state,on_step) if graph else run_reference(schedule,state,mode))
     return results,schedule
