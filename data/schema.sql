@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS runs(run_id uuid PRIMARY KEY, service_date date NOT NULL, created_at timestamptz DEFAULT now());
+CREATE TABLE IF NOT EXISTS customers(run_id uuid REFERENCES runs(run_id), customer_id text, display_name text NOT NULL, do_not_call boolean NOT NULL DEFAULT false, PRIMARY KEY(run_id,customer_id));
+CREATE TABLE IF NOT EXISTS technicians(technician_id text PRIMARY KEY);
+INSERT INTO technicians VALUES ('T1'),('T2'),('T3') ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS visits(run_id uuid REFERENCES runs(run_id), visit_id text, customer_id text NOT NULL, status text NOT NULL, PRIMARY KEY(run_id,visit_id), FOREIGN KEY(run_id,customer_id) REFERENCES customers(run_id,customer_id));
+CREATE TABLE IF NOT EXISTS waiting_list(run_id uuid REFERENCES runs(run_id), customer_id text, queue_position integer NOT NULL, assigned boolean NOT NULL, PRIMARY KEY(run_id,customer_id), FOREIGN KEY(run_id,customer_id) REFERENCES customers(run_id,customer_id));
+CREATE TABLE IF NOT EXISTS call_responses(run_id uuid REFERENCES runs(run_id), visit_id text, key_pressed text NOT NULL, outcome text NOT NULL, reason text NOT NULL, PRIMARY KEY(run_id,visit_id), FOREIGN KEY(run_id,visit_id) REFERENCES visits(run_id,visit_id));
+CREATE TABLE IF NOT EXISTS final_schedule(run_id uuid, visit_id text, technician_id text REFERENCES technicians(technician_id), service_date date NOT NULL, slot time NOT NULL, status text NOT NULL, PRIMARY KEY(run_id,visit_id), FOREIGN KEY(run_id,visit_id) REFERENCES visits(run_id,visit_id));
+CREATE UNIQUE INDEX IF NOT EXISTS no_double_booking ON final_schedule(run_id,service_date,technician_id,slot) WHERE status <> 'CANCELLED';
+CREATE TABLE IF NOT EXISTS audit_outbox(run_id uuid REFERENCES runs(run_id), visit_id text, payload jsonb NOT NULL, published boolean DEFAULT false NOT NULL, PRIMARY KEY(run_id,visit_id));
